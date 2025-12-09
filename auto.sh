@@ -1,32 +1,36 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-### ============================
-### CONFIG (EDIT SEBELUM JALAN)
-### ============================
-SERVER_NAME="your-domain-or-ip"   # contoh: gacs.example.com atau 10.10.10.2
-WEB_ROOT="/var/www/gacs-dashboard"  # path destinasi clone repo
-
+# =======================
+# CONFIG — edit sebelum jalan
+# =======================
+SERVER_NAME="your-domain-or-ip"          # contoh: gacs.example.com atau 10.10.10.2
+WEB_ROOT="/var/www/gacs-dashboard"       # path destinasi clone repo
 DB_HOST="localhost"
-DB_NAME="gacs_dashboard"      # nama database yang akan dibuat
-DB_USER="gacs_user"           # user DB yang akan dibuat
-DB_PASS="gacs_pass123"        # password untuk user DB (ubah ke password kuat)
+DB_NAME="gacs_dashboard"
+DB_USER="gacs_user"
+DB_PASS="gacs_pass123"
+MYSQL_ROOT_PASS="rootpassword"           # ubah sesuai keinginan
+PHP_VERSION="8.1"
+DB_PHP_PATH="${WEB_ROOT}/config/database.php"  # PATH persis file database.php di repo
 
-PHP_VERSION="8.1"   # ubah jika perlu (Ubuntu 22.04 default 8.1)
+# =======================
+# non-interactive apt
+# =======================
+export DEBIAN_FRONTEND=noninteractive
+apt update
+apt -y upgrade
 
-### ============================
-echo "=== UPDATE & INSTALL DEPENDENCIES ==="
-sudo apt update
-sudo apt upgrade -y
-
-sudo apt install -y \
+# =======================
+# install packages (php-json removed)
+# =======================
+apt install -y \
   nginx \
   php${PHP_VERSION}-fpm \
   php${PHP_VERSION}-mysql \
   php${PHP_VERSION}-curl \
   php${PHP_VERSION}-mbstring \
   php${PHP_VERSION}-xml \
-  php${PHP_VERSION}-json \
   php${PHP_VERSION}-cli \
   mariadb-server \
   git \
@@ -34,52 +38,47 @@ sudo apt install -y \
   composer \
   curl
 
-### ============================
-echo "=== ENABLE & START SERVICES ==="
-sudo systemctl enable nginx
-sudo systemctl enable mariadb
-sudo systemctl start nginx
-sudo systemctl start mariadb
+systemctl enable nginx
+systemctl enable mariadb
+systemctl start nginx
+systemctl start mariadb
 
-### ============================
-echo "=== AMANKAN MARIADB SECARA SEDERHANA ==="
-# Jika ingin, ubah password root MySQL di sini. Saat ini skrip akan
-# memastikan koneksi root lokal tanpa prompt. Jika servermu sudah terkonfigurasi,
-# kamu bisa melewati bagian ini.
-MYSQL_ROOT_PASS="rootpassword"   # ubah jika mau
-sudo mysql -u root <<SQL
-ALTER USER 'root'@'localhost' IDENTIFIED BY '${MYSQL_ROOT_PASS}';
-FLUSH PRIVILEGES;
-SQL
+# =======================
+# set mysql root password & create DB/user non-interactive
+# =======================
+# ensure mysql is ready
+sleep 2
+# set root password
+mysqladmin -u root password "${MYSQL_ROOT_PASS}" >/dev/null 2>&1 || true
 
-### ============================
-echo "=== BUAT DATABASE & USER UNTUK APLIKASI ==="
-sudo mysql -u root -p"${MYSQL_ROOT_PASS}" <<SQL
+# create database & user
+mysql -u root -p"${MYSQL_ROOT_PASS}" <<SQL
 CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE USER IF NOT EXISTS '${DB_USER}'@'localhost' IDENTIFIED BY '${DB_PASS}';
 GRANT ALL PRIVILEGES ON \`${DB_NAME}\`.* TO '${DB_USER}'@'localhost';
 FLUSH PRIVILEGES;
 SQL
 
-### ============================
-echo "=== INSTALL DOCKER & DOCKER COMPOSE UNTUK GENIEACS ==="
+# =======================
+# install docker & docker-compose (for GenieACS)
+# =======================
 if ! command -v docker >/dev/null 2>&1; then
-  curl -fsSL https://get.docker.com | sudo bash
+  curl -fsSL https://get.docker.com | bash
 fi
-
-sudo systemctl enable docker
-sudo systemctl start docker
+systemctl enable docker || true
+systemctl start docker || true
 
 if ! command -v docker-compose >/dev/null 2>&1; then
-  sudo curl -L "https://github.com/docker/compose/releases/latest/download/docker-compose-$(uname -s)-$(uname -m)" \
+  curl -L "https://github.com/docker/compose/releases/latest/download/docker-compose-$(uname -s)-$(uname -m)" \
     -o /usr/local/bin/docker-compose
-  sudo chmod +x /usr/local/bin/docker-compose
+  chmod +x /usr/local/bin/docker-compose
 fi
 
-### ============================
-echo "=== BUAT DOCKER COMPOSE UNTUK GENIEACS (lokal / contoh) ==="
-sudo mkdir -p /opt/genieacs
-cat | sudo tee /opt/genieacs/docker-compose.yml >/dev/null <<'EOF'
+# =======================
+# create simple genieacs docker-compose
+# =======================
+mkdir -p /opt/genieacs
+cat > /opt/genieacs/docker-compose.yml <<'EOF'
 version: "3.7"
 services:
   mongo:
@@ -103,37 +102,34 @@ volumes:
   mongo_data:
 EOF
 
-# jalankan genieacs
-sudo /usr/local/bin/docker-compose -f /opt/genieacs/docker-compose.yml up -d || sudo docker compose -f /opt/genieacs/docker-compose.yml up -d
+# try up (may require user to be in docker group / sudo)
+if command -v docker-compose >/dev/null 2>&1; then
+  docker-compose -f /opt/genieacs/docker-compose.yml up -d || docker compose -f /opt/genieacs/docker-compose.yml up -d
+else
+  docker compose -f /opt/genieacs/docker-compose.yml up -d || true
+fi
 
-### ============================
-echo "=== CLONE GACS-DASHBOARD REPO ==="
+# =======================
+# clone app
+# =======================
 if [ ! -d "${WEB_ROOT}" ]; then
-  sudo git clone https://github.com/safrinnetwork/GACS-Dashboard.git "${WEB_ROOT}"
+  git clone https://github.com/safrinnetwork/GACS-Dashboard.git "${WEB_ROOT}"
 else
   echo "Direktori ${WEB_ROOT} sudah ada, skip clone."
 fi
 
-### ============================
-echo "=== PASANG DEPENDENSI PHP (JIKA ADA) ==="
+# composer install jika ada
 if [ -f "${WEB_ROOT}/composer.json" ]; then
-  (cd "${WEB_ROOT}" && sudo composer install --no-dev --optimize-autoloader)
-else
-  echo "composer.json tidak ditemukan, skip composer install."
+  (cd "${WEB_ROOT}" && composer install --no-dev --optimize-autoloader)
 fi
 
-### ============================
-echo "=== TULIS ULANG config/database.php ==="
-# path file sesuai repo; repo contoh menyimpan file di root atau folder config/
-# Aku coba di lokasi: ${WEB_ROOT}/config/database.php — jika file ada di tempat lain, sesuaikan.
-DB_PHP_FILE="${WEB_ROOT}/config/database.php"
-
-# Buat folder config jika belum ada
-sudo mkdir -p "$(dirname "${DB_PHP_FILE}")"
-
-sudo tee "${DB_PHP_FILE}" > /dev/null <<PHP
+# =======================
+# tulis ke database.php persis di path DB_PHP_PATH
+# =======================
+mkdir -p "$(dirname "${DB_PHP_PATH}")"
+cat > "${DB_PHP_PATH}" <<PHP
 <?php
-// Database Configuration (generated by install script)
+// Database Configuration (generated by script)
 define('DB_HOST', '${DB_HOST}');
 define('DB_USER', '${DB_USER}');
 define('DB_PASS', '${DB_PASS}');
@@ -157,20 +153,18 @@ function getDBConnection() {
 }
 PHP
 
-sudo chown www-data:www-data "${DB_PHP_FILE}"
-sudo chmod 640 "${DB_PHP_FILE}"
+chown www-data:www-data "${DB_PHP_PATH}"
+chmod 640 "${DB_PHP_PATH}"
 
-### ============================
-echo "=== SET PERMISSION WEB ROOT ==="
-sudo chown -R www-data:www-data "${WEB_ROOT}"
-sudo find "${WEB_ROOT}" -type f -exec chmod 644 {} \;
-sudo find "${WEB_ROOT}" -type d -exec chmod 755 {} \;
+# =======================
+# permissions & nginx conf
+# =======================
+chown -R www-data:www-data "${WEB_ROOT}"
+find "${WEB_ROOT}" -type f -exec chmod 644 {} \;
+find "${WEB_ROOT}" -type d -exec chmod 755 {} \;
 
-### ============================
-echo "=== KONFIG NGINX UNTUK GACS DASHBOARD ==="
 NGINX_CONF="/etc/nginx/sites-available/gacs-dashboard.conf"
-
-sudo tee "${NGINX_CONF}" > /dev/null <<NGCFG
+cat > "${NGINX_CONF}" <<NGCFG
 server {
     listen 80;
     server_name ${SERVER_NAME};
@@ -196,21 +190,11 @@ server {
 }
 NGCFG
 
-sudo ln -sf "${NGINX_CONF}" /etc/nginx/sites-enabled/gacs-dashboard.conf
-sudo rm -f /etc/nginx/sites-enabled/default
+ln -sf "${NGINX_CONF}" /etc/nginx/sites-enabled/gacs-dashboard.conf
+rm -f /etc/nginx/sites-enabled/default || true
+nginx -t && systemctl reload nginx || true
 
-sudo nginx -t
-sudo systemctl reload nginx
-
-### ============================
 echo "=== SELESAI ==="
-echo
-echo "1) Aplikasi:  http://${SERVER_NAME}"
-echo "2) GenieACS UI: http://$(hostname -I | awk '{print $1}'):3000"
-echo
-echo "Hal yang mungkin perlu kamu cek/manual lakukan:"
-echo "- Jika file database.php repo terletak di lokasi lain, sesuaikan DB_PHP_FILE variable di skrip."
-echo "- Jika aplikasi menggunakan file .env, jangan lupa sesuaikan juga."
-echo "- Akses: http://${SERVER_NAME}/init.php (jika ada) untuk setup awal, lalu hapus init.php."
-echo
-echo "=== DONE ==="
+echo "Buka aplikasi di: http://${SERVER_NAME}"
+echo "GenieACS UI (port 3000): http://$(hostname -I | awk '{print $1}'):3000"
+echo "Periksa: ${DB_PHP_PATH} sudah tertulis."
